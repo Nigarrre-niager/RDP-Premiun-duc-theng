@@ -1,0 +1,207 @@
+name: DucTheng
+on:
+  workflow_dispatch:
+
+jobs:
+  secure-rdp:
+    runs-on: windows-latest
+    timeout-minutes: 3600
+
+    steps:
+
+      # ======================
+      # 1. INTRO
+      # ======================
+      - name: Intro – DucThengGaming
+        shell: pwsh
+        run: |
+          $banner = @"
+██████╗ ██╗   ██╗ ██████╗████████╗██╗  ██╗███╗   ██╗ ██████╗  ██████╗ 
+██╔══██╗██║   ██║██╔════╝╚══██╔══╝██║  ██║████╗  ██║██╔═══██╗██╔═══██╗
+██████╔╝██║   ██║██║        ██║   ███████║██╔██╗ ██║██║   ██║██║   ██║
+██╔══██╗██║   ██║██║        ██║   ██╔══██║██║╚██╗██║██║   ██║██║   ██║
+██║  ██║╚██████╔╝╚██████╗   ██║   ██║  ██║██║ ╚████║╚██████╔╝╚██████╔╝
+╚═╝  ╚═╝ ╚═════╝  ╚═════╝   ╚═╝   ╚═╝  ╚═╝╚═╝  ╚═══╝ ╚═════╝  ╚═════╝ 
+"@
+          Write-Host $banner -ForegroundColor Cyan
+          Write-Host "⚡ KHỞI ĐỘNG HỆ THỐNG RDP..." -ForegroundColor Yellow
+          Write-Host "👑 Người tạo: DucThengGaming" -ForegroundColor Green
+          Start-Sleep -Seconds 2
+          Write-Host "✨ Intro hoàn tất!" -ForegroundColor White
+
+      # ======================
+      # 2. CẤU HÌNH RDP
+      # ======================
+      - name: Cấu hình RDP
+        run: |
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' `
+            -Name "fDenyTSConnections" -Value 0 -Force
+
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' `
+            -Name "UserAuthentication" -Value 0 -Force
+
+          netsh advfirewall firewall delete rule name="RDP-Tailscale"
+          netsh advfirewall firewall add rule name="RDP-Tailscale" dir=in action=allow protocol=TCP localport=3389
+
+          Restart-Service -Name TermService -Force
+          Write-Host "✅ RDP OK!"
+
+      # ======================
+      # 3. TẠO USER – FIX 100% LỖI (KHÔNG ĐỤNG EXIT CODE 1)
+      # ======================
+      - name: Tạo user & Premium
+        run: |
+          Add-Type -AssemblyName System.Security
+
+          Function New-RandomPassword {
+            $u=[char[]](65..90); $l=[char[]](97..122); $n=[char[]](48..57)
+            $s=[char[]](33..47+58..64+91..96+123..126)
+            $p=@(); $p+=$u|Get-Random -Count 2
+            $p+=$l|Get-Random -Count 2
+            $p+=$n|Get-Random -Count 2
+            $p+=$s|Get-Random -Count 2
+            -join($p|Sort-Object{Get-Random})
+          }
+
+          try {
+            # User chính
+            $username = "DucThengGaming"
+            $password = New-RandomPassword
+            $secure = ConvertTo-SecureString $password -AsPlainText -Force
+
+            if (Get-LocalUser -Name $username -ErrorAction SilentlyContinue) {
+              Remove-LocalUser -Name $username
+            }
+
+            New-LocalUser -Name $username -Password $secure -AccountNeverExpires
+            Add-LocalGroupMember -Group "Administrators" -Member $username
+            Add-LocalGroupMember -Group "Remote Desktop Users" -Member $username
+
+            echo "USER_CREDS=$username | Password: $password" >> $env:GITHUB_ENV
+
+
+            # PREMIUM
+            $vip = "PremiumVIP"
+            $vipPass = New-RandomPassword
+            $vipEnc = ConvertTo-SecureString $vipPass -AsPlainText -Force
+
+            if (Get-LocalUser -Name $vip -ErrorAction SilentlyContinue) {
+              Remove-LocalUser -Name $vip
+            }
+
+            New-LocalUser -Name $vip -Password $vipEnc -AccountNeverExpires
+            Add-LocalGroupMember -Group "Administrators" -Member $vip
+
+            echo "VIP_CREDS=$vip | Password: $vipPass" >> $env:GITHUB_ENV
+
+
+            # Kiểm tra — KHÔNG ĐỤNG EXIT CODE 1
+            if (-not (Get-LocalUser -Name $username)) {
+              Write-Error "User creation failed"
+              exit 1
+            }
+
+            Write-Host "✅ User + Premium tạo thành công!"
+
+          } catch {
+            Write-Error "Lỗi tạo user: $_"
+            exit 1
+          }
+
+      # ======================
+      # 4. CÀI TAILSCALE
+      # ======================
+      - name: Install Tailscale
+        run: |
+          $u="https://pkgs.tailscale.com/stable/tailscale-setup-1.82.0-amd64.msi"
+          $f="$env:TEMP\ts.msi"
+          Invoke-WebRequest $u -OutFile $f
+          Start-Process msiexec.exe -ArgumentList "/i `"$f`" /quiet /norestart" -Wait
+          Remove-Item $f
+          Write-Host "✅ Tailscale Installed!"
+
+      - name: Connect Tailscale
+        run: |
+          & "$env:ProgramFiles\Tailscale\tailscale.exe" up --authkey=${{ secrets.TAILSCALE_AUTH_KEY }} --hostname=DucTheng-$env:GITHUB_RUN_ID
+          $ip = $null
+          for ($i=0; $i -lt 10; $i++) {
+            $ip = & "$env:ProgramFiles\Tailscale\tailscale.exe" ip -4
+            if ($ip) { break }
+            Start-Sleep 3
+          }
+          if (-not $ip) { Write-Error "No Tailscale IP"; exit 1 }
+          echo "TAILSCALE_IP=$ip" >> $env:GITHUB_ENV
+          Write-Host "✅ Tailscale OK!"
+
+      # ======================
+      # 5. KIỂM TRA RDP
+      # ======================
+      - name: Check RDP
+        run: |
+          if (-not (Test-NetConnection -ComputerName $env:TAILSCALE_IP -Port 3389).TcpTestSucceeded) {
+            Write-Error "RDP Port 3389 FAIL"
+            exit 1
+          }
+          Write-Host "✅ RDP Port OK!"
+
+      # ======================
+      # 6. DỌN RÁC
+      # ======================
+      - name: Cleanup
+        run: |
+          Remove-Item C:\Windows\Temp\* -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-Item C:\Users\*\AppData\Local\Temp\* -Recurse -Force -ErrorAction SilentlyContinue
+          Write-Host "✅ Dọn rác OK!"
+
+      # ======================
+      # 7. TỐI ƯU NGHE NHẠC / VIDEO
+      # ======================
+      - name: Multimedia Optimization
+        run: |
+          reg add "HKLM\System\CurrentControlSet\Control\GraphicsDrivers" /v HwSchMode /t REG_DWORD /d 2 /f
+          reg add "HKCU\Software\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile" /v SystemResponsiveness /t REG_DWORD /d 0 /f
+          reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile" /v NetworkThrottlingIndex /t REG_DWORD /d 0xffffffff /f
+          Write-Host "✅ Multimedia Optimized!"
+
+      # ======================
+      # 8. HÌNH NỀN WIBU
+      # ======================
+      - name: Set Wallpaper
+        shell: pwsh
+        run: |
+          $url="https://i.imgur.com/your_wibu_image.jpg"
+          $path="$env:USERPROFILE\Pictures\wibu.jpg"
+          Invoke-WebRequest $url -OutFile $path
+
+          $code=@"
+using System.Runtime.InteropServices;
+public class WP{
+[DllImport("user32.dll")] public static extern bool SystemParametersInfo(int u,int p,string s,int f);
+}
+"@
+          Add-Type $code
+          [WP]::SystemParametersInfo(20,0,$path,3)
+          Write-Host "✅ Wallpaper OK!"
+
+      # ======================
+      # 9. HẸN GIỜ (6 GIỜ)
+      # ======================
+      - name: Timer
+        run: |
+          $sec = 21600
+          $end = (Get-Date).AddSeconds($sec)
+          while ((Get-Date) -lt $end) {
+            Write-Host "⏳ RDP đang chạy đến: $end"
+            Start-Sleep 300
+          }
+
+      # ======================
+      # 10. SHOW INFO
+      # ======================
+      - name: Show Credentials
+        run: |
+          Write-Host "===== RDP INFO ====="
+          Write-Host "IP: $env:TAILSCALE_IP"
+          Write-Host "User: $env:USER_CREDS"
+          Write-Host "VIP:  $env:VIP_CREDS"
+          Write-Host "===================="
